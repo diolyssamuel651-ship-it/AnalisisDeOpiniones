@@ -1,3 +1,4 @@
 # AnalisisDeOpiniones
 
-<img width="847" height="481" alt="image" src="https://github.com/user-attachments/assets/9d850dfd-cbf6-44b2-ac8b-0b3f093d66c3" />
+<img width="703" height="397" alt="image" src="https://github.com/user-attachments/assets/8a8140da-ef05-437a-aed8-f1709a19e292" />
+
