@@ -8,4 +8,7 @@
   <Folder Name="/Process/">
     <Project Path="AnalisisDeOpiniones.service/AnalisisDeOpiniones.service.csproj" />
   </Folder>
+  <Folder Name="/SQL/">
+    <File Path="../../../Desktop/DW_Opiniones-DW-7  Carga de la tabla de hechos FACT_OPINION.sql" />
+  </Folder>
 </Solution>

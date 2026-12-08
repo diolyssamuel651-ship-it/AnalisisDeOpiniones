@@ -1,8 +1,21 @@
 using AnalisisDeOpiniones.Data.Configuracion;
+using AnalisisDeOpiniones.Data.Configuracion;
+using AnalisisDeOpiniones.Data.Interfaces;
+using AnalisisDeOpiniones.Data.Persistence.Repositories.Dw;
+using AnalisisDeOpiniones.service.Cargadores;
+using AnalisisDeOpiniones.service.Extractores;
 using AnalisisDeOpiniones.service.Extractores;
 using AnalisisDeOpiniones.service.Interfaces;
+using AnalisisDeOpiniones.service.Interfaces;
+using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Options;
 using System.Diagnostics;
+using System.Diagnostics;
+using System.Diagnostics;
+using AnalisisDeOpiniones.Data.Configuracion;
+using AnalisisDeOpiniones.Data.Interfaces;
+using AnalisisDeOpiniones.service.Interfaces;
+using Microsoft.Extensions.Options;
 
 namespace AnalisisDeOpiniones.service
 {
@@ -27,6 +40,8 @@ namespace AnalisisDeOpiniones.service
             while (!stoppingToken.IsCancellationRequested)
             {
                 await EjecutarExtraccionAsync(stoppingToken);
+                await EjecutarCargaDimensionesAsync(stoppingToken);
+                await EjecutarCargaHechosAsync(stoppingToken);
 
                 if (_options.IntervaloMinutos <= 0)
                 {
@@ -39,9 +54,10 @@ namespace AnalisisDeOpiniones.service
             }
         }
 
+        // ---------- 1. Extracción ----------
         private async Task EjecutarExtraccionAsync(CancellationToken ct)
         {
-            _logger.LogInformation("Inicio de la extracción: {Hora} 😣", DateTimeOffset.Now);
+            _logger.LogInformation("Inicio de la extracción: {Hora}", DateTimeOffset.Now);
             var reloj = Stopwatch.StartNew();
 
             using var scope = _scopeFactory.CreateScope();
@@ -51,7 +67,7 @@ namespace AnalisisDeOpiniones.service
             var resultados = await Task.WhenAll(extractores.Select(e => EjecutarExtractorAsync(e, ct)));
 
             reloj.Stop();
-            _logger.LogInformation("Extracción finalizada en {Ms} ms. Total de registros: {Total} Errr mejor",
+            _logger.LogInformation("Extracción finalizada en {Ms} ms. Total de registros: {Total}",
                 reloj.ElapsedMilliseconds, resultados.Sum());
         }
 
@@ -72,9 +88,95 @@ namespace AnalisisDeOpiniones.service
             catch (Exception ex)
             {
                 // Si una fuente falla, las demás continúan
-                _logger.LogError(ex, "[{Fuente}] Error durante la extracción🥲 wao papa Dios", extractor.Fuente);
+                _logger.LogError(ex, "[{Fuente}] Error durante la extracción", extractor.Fuente);
                 return 0;
             }
+        }
+
+        // ---------- 2. Carga de dimensiones ----------
+        private async Task EjecutarCargaDimensionesAsync(CancellationToken ct)
+        {
+            _logger.LogInformation("Inicio de la carga de dimensiones: {Hora}", DateTimeOffset.Now);
+            var reloj = Stopwatch.StartNew();
+
+            using var scope = _scopeFactory.CreateScope();
+            var repositorio = scope.ServiceProvider.GetRequiredService<IDimensionesRepository>();
+            var cargadores = scope.ServiceProvider.GetServices<ICargadorDimension>();
+
+            try
+            {
+                // Sentimientos y filas -1 (desconocido)
+                await repositorio.InicializarAsync(ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogError(ex, "Error al inicializar las dimensiones");
+                return;
+            }
+
+            int insertadas = 0, actualizadas = 0, rechazadas = 0;
+
+            // En orden, una dimensión detrás de otra
+            foreach (var cargador in cargadores)
+            {
+                try
+                {
+                    var r = await cargador.CargarAsync(ct);
+                    insertadas += r.Insertadas;
+                    actualizadas += r.Actualizadas;
+                    rechazadas += r.Rechazadas;
+
+                    _logger.LogInformation(
+                        "[{Dimension}] Procesadas: {Procesadas}, insertadas: {Insertadas}, actualizadas: {Actualizadas}, " +
+                        "existentes: {Existentes}, rechazadas: {Rechazadas} en {Ms} ms",
+                        r.Dimension, r.Procesadas, r.Insertadas, r.Actualizadas, r.Existentes, r.Rechazadas, r.Milisegundos);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    // Si una dimensión falla, las demás se cargan igual
+                    _logger.LogError(ex, "[{Dimension}] Error durante la carga", cargador.Dimension);
+                }
+            }
+
+            _logger.LogInformation(
+                "Carga de dimensiones finalizada en {Ms} ms. Insertadas: {Insertadas}, actualizadas: {Actualizadas}, rechazadas: {Rechazadas}",
+                reloj.ElapsedMilliseconds, insertadas, actualizadas, rechazadas);
+        }
+
+        // ---------- 3. Carga de hechos ----------
+        private async Task EjecutarCargaHechosAsync(CancellationToken ct)
+        {
+            _logger.LogInformation("Inicio de la carga de hechos: {Hora}", DateTimeOffset.Now);
+
+            using var scope = _scopeFactory.CreateScope();
+            var cargadores = scope.ServiceProvider.GetServices<ICargadorHechos>();
+
+            foreach (var cargador in cargadores)
+            {
+                try
+                {
+                    var r = await cargador.CargarAsync(ct);
+                    _logger.LogInformation(
+                        "[{Hecho}] Leídas: {Leidas}, descartadas: {Descartadas}, eliminadas antes: {Eliminadas}, " +
+                        "insertadas: {Insertadas}, existentes: {Existentes}, rechazadas: {Rechazadas} en {Ms} ms",
+                        cargador.Hecho, r.Leidas, r.Descartadas, r.EliminadasAntes,
+                        r.Insertadas, r.Existentes, r.Rechazadas, r.Milisegundos);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "[{Hecho}] Error durante la carga de hechos", cargador.Hecho);
+                }
+            }
+
+            _logger.LogInformation("Carga de hechos finalizada.");
         }
     }
 }
